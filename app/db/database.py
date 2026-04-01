@@ -126,6 +126,17 @@ class Database:
 
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_categorias_nombre ON categorias(nombre)")
 
+        # Tabla de tipos de IVA
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS tipos_iva (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL,
+                porcentaje REAL NOT NULL,
+                activo INTEGER DEFAULT 1,
+                es_defecto INTEGER DEFAULT 0
+            )
+        """)
+
         # Tabla de productos/servicios (simplificada - sin marca/modelo/IMEI/RAM/almacenamiento)
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS productos (
@@ -134,6 +145,7 @@ class Database:
                 descripcion TEXT NOT NULL,
                 precio REAL NOT NULL,
                 precio_compra REAL DEFAULT 0,
+                iva_porcentaje REAL DEFAULT 21.0,
                 categoria_id INTEGER,
                 stock INTEGER DEFAULT 0,
                 activo INTEGER DEFAULT 1,
@@ -619,8 +631,46 @@ class Database:
         if 'cantidad_devuelta' not in columnas_vci:
             cursor.execute("ALTER TABLE ventas_caja_items ADD COLUMN cantidad_devuelta INTEGER DEFAULT 0")
 
+        # Añadir columnas de cliente a ventas_caja si no existen
+        cursor.execute("PRAGMA table_info(ventas_caja)")
+        cols_vc = [col[1] for col in cursor.fetchall()]
+        for col, tipo in [('cliente_nombre', 'TEXT'), ('cliente_nif', 'TEXT'),
+                          ('cliente_direccion', 'TEXT'), ('cliente_telefono', 'TEXT')]:
+            if col not in cols_vc:
+                cursor.execute(f"ALTER TABLE ventas_caja ADD COLUMN {col} {tipo}")
+
         # Migrar datos de empresa
         self._migrar_datos_empresa(cursor)
+
+        # Añadir columna iva_porcentaje a productos si no existe
+        cursor.execute("PRAGMA table_info(productos)")
+        cols_prod = [col[1] for col in cursor.fetchall()]
+        if 'iva_porcentaje' not in cols_prod:
+            cursor.execute("ALTER TABLE productos ADD COLUMN iva_porcentaje REAL DEFAULT 21.0")
+            logger.info("Columna iva_porcentaje añadida a productos")
+
+        # Insertar IVA por defecto en configuración si no existe
+        cursor.execute("INSERT OR IGNORE INTO configuracion (clave, valor, descripcion) VALUES ('iva_defecto', '21.0', 'IVA por defecto para nuevos productos (%)')")
+
+        # Crear tabla tipos_iva si no existe
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS tipos_iva (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nombre TEXT NOT NULL,
+                porcentaje REAL NOT NULL,
+                activo INTEGER DEFAULT 1,
+                es_defecto INTEGER DEFAULT 0
+            )
+        """)
+        # Insertar tipos IVA por defecto si la tabla está vacía
+        cursor.execute("SELECT COUNT(*) FROM tipos_iva")
+        if cursor.fetchone()[0] == 0:
+            cursor.executemany("INSERT INTO tipos_iva (nombre, porcentaje, es_defecto) VALUES (?,?,?)", [
+                ("IVA Superreducido (4%)", 4.0, 0),
+                ("IVA Reducido (10%)", 10.0, 0),
+                ("IVA General (21%)", 21.0, 1),
+            ])
+            logger.info("Tipos de IVA por defecto creados")
 
     def _migrar_datos_empresa(self, cursor):
         """Migra datos de empresa de configuracion a establecimientos"""

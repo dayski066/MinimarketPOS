@@ -5,8 +5,9 @@ Permite elegir entre imprimir ticket simple o factura completa con datos del cli
 from PyQt5.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
                              QPushButton, QFormLayout, QDoubleSpinBox,
                              QComboBox, QCheckBox, QGroupBox, QRadioButton, QButtonGroup,
-                             QStackedWidget, QWidget, QFrame)
-from PyQt5.QtCore import Qt
+                             QStackedWidget, QWidget, QFrame, QListWidget, QListWidgetItem,
+                             QScrollArea)
+from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QFont
 from app.utils.notify import notify_warning, notify_error
 from app.i18n import tr
@@ -15,22 +16,37 @@ from app.db.database import Database
 
 
 class TPVCobroDialog(QDialog):
-    def __init__(self, total, parent=None):
+    def __init__(self, total, on_cobrar=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle(tr("Procesar Cobro"))
         self.setModal(True)
         self.setMinimumWidth(520)
+        self.setFixedHeight(580)
         self.total = total
         self.datos = None
         self.cliente_datos = None
+        self._on_cobrar = on_cobrar  # callback(datos) -> bool
         self.db = Database()
         self.db.connect()
         self.setup_ui()
 
     def setup_ui(self):
-        layout = QVBoxLayout(self)
+        # Layout principal: scroll arriba + botones fijos abajo
+        main_layout = QVBoxLayout(self)
+        main_layout.setSpacing(0)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+
+        scroll_content = QWidget()
+        layout = QVBoxLayout(scroll_content)
         layout.setSpacing(15)
-        layout.setContentsMargins(25, 25, 25, 25)
+        layout.setContentsMargins(25, 25, 25, 15)
+        scroll.setWidget(scroll_content)
+        main_layout.addWidget(scroll)
 
         # Total a cobrar
         total_frame = QGroupBox(tr("Total a Cobrar"))
@@ -94,23 +110,34 @@ class TPVCobroDialog(QDialog):
         self.cliente_frame.setVisible(False)
         cliente_layout = QVBoxLayout(self.cliente_frame)
 
-        # Búsqueda rápida
-        buscar_layout = QHBoxLayout()
+        # Búsqueda en tiempo real
         self.buscar_input = QLineEdit()
         self.buscar_input.setPlaceholderText("Buscar por NIF/CIF, teléfono o nombre...")
         self.buscar_input.setMinimumHeight(36)
-        btn_buscar = QPushButton("Buscar")
-        apply_btn_primary(btn_buscar)
-        btn_buscar.clicked.connect(self.buscar_cliente)
-        buscar_layout.addWidget(self.buscar_input, 1)
-        buscar_layout.addWidget(btn_buscar)
-        cliente_layout.addLayout(buscar_layout)
+        self.buscar_input.textChanged.connect(self._on_buscar_changed)
+        cliente_layout.addWidget(self.buscar_input)
 
-        # Separador
-        sep = QFrame()
-        sep.setFrameShape(QFrame.HLine)
-        sep.setStyleSheet("color: #4C566A;")
-        cliente_layout.addWidget(sep)
+        # Lista de resultados (oculta cuando no hay texto)
+        self.lista_resultados = QListWidget()
+        self.lista_resultados.setMaximumHeight(120)
+        self.lista_resultados.setVisible(False)
+        self.lista_resultados.setStyleSheet("""
+            QListWidget {
+                background-color: #3B4252; color: #ECEFF4;
+                border: 1px solid #5E81AC; border-radius: 4px;
+                font-size: 12px;
+            }
+            QListWidget::item { padding: 6px 10px; }
+            QListWidget::item:hover { background-color: #4C566A; }
+            QListWidget::item:selected { background-color: #5E81AC; }
+        """)
+        self.lista_resultados.itemClicked.connect(self._seleccionar_cliente)
+        cliente_layout.addWidget(self.lista_resultados)
+
+        self._search_timer = QTimer()
+        self._search_timer.setSingleShot(True)
+        self._search_timer.timeout.connect(self._ejecutar_busqueda)
+        self._clientes_encontrados = []
 
         lbl_o = QLabel("— o introducir datos manualmente —")
         lbl_o.setAlignment(Qt.AlignCenter)
@@ -139,8 +166,11 @@ class TPVCobroDialog(QDialog):
         cliente_layout.addLayout(form_cliente)
         layout.addWidget(self.cliente_frame)
 
-        # Botones
-        btn_layout = QHBoxLayout()
+        # Botones — fijos fuera del scroll
+        btn_frame = QWidget()
+        btn_frame.setStyleSheet("border-top: 1px solid #4C566A; background: transparent;")
+        btn_layout = QHBoxLayout(btn_frame)
+        btn_layout.setContentsMargins(25, 10, 25, 15)
         btn_layout.addStretch()
         btn_cancelar = QPushButton(tr("Cancelar"))
         btn_cancelar.clicked.connect(self.reject)
@@ -150,7 +180,7 @@ class TPVCobroDialog(QDialog):
         apply_btn_warning(btn_cobrar)
         btn_layout.addWidget(btn_cancelar)
         btn_layout.addWidget(btn_cobrar)
-        layout.addLayout(btn_layout)
+        main_layout.addWidget(btn_frame)
 
         self.on_metodo_pago_changed(tr("efectivo"))
         self.calcular_cambio()
@@ -159,7 +189,6 @@ class TPVCobroDialog(QDialog):
 
     def on_tipo_impresion_changed(self):
         self.cliente_frame.setVisible(self.radio_factura.isChecked())
-        self.adjustSize()
 
     def on_metodo_pago_changed(self, metodo):
         es_efectivo = metodo == tr("efectivo")
@@ -176,30 +205,59 @@ class TPVCobroDialog(QDialog):
             self.cambio_display.setText(f"{cambio:.2f} €")
             self.cambio_display.setStyleSheet(f"color: {color}; padding: 5px;")
 
-    def buscar_cliente(self):
+    def _on_buscar_changed(self, texto):
+        if texto.strip():
+            self._search_timer.start(250)
+        else:
+            self._search_timer.stop()
+            self.lista_resultados.setVisible(False)
+            self._clientes_encontrados = []
+
+
+    def _ejecutar_busqueda(self):
         texto = self.buscar_input.text().strip()
         if not texto:
             return
         try:
-            cliente = self.db.fetch_one(
+            clientes = self.db.fetch_all(
                 """SELECT * FROM clientes WHERE (activo = 1 OR activo IS NULL) AND (
                     nif LIKE ? OR telefono LIKE ? OR nombre_completo LIKE ? OR nombre LIKE ?
-                ) LIMIT 1""",
+                ) LIMIT 8""",
                 (f"%{texto}%", f"%{texto}%", f"%{texto}%", f"%{texto}%")
             )
-            if cliente:
-                nombre = cliente.get('nombre_completo') or cliente.get('nombre', '')
-                self.nombre_input.setText(nombre)
-                self.nif_input.setText(cliente.get('nif', '') or '')
-                self.direccion_input.setText(cliente.get('direccion', '') or '')
-                self.telefono_input.setText(cliente.get('telefono', '') or '')
-                from app.utils.notify import notify_success
-                notify_success(self, "Cliente encontrado", f"Se cargaron los datos de {nombre}")
+            self._clientes_encontrados = clientes
+            self.lista_resultados.clear()
+            if clientes:
+                for c in clientes:
+                    nombre = c.get('nombre_completo') or c.get('nombre', '')
+                    nif = c.get('nif', '') or ''
+                    tel = c.get('telefono', '') or ''
+                    texto_item = nombre
+                    if nif:
+                        texto_item += f"  |  {nif}"
+                    if tel:
+                        texto_item += f"  |  {tel}"
+                    self.lista_resultados.addItem(texto_item)
+                self.lista_resultados.setVisible(True)
             else:
-                from app.utils.notify import notify_warning
-                notify_warning(self, "No encontrado", f"No se encontró cliente con: {texto}")
-        except Exception as e:
+                self.lista_resultados.setVisible(False)
+
+        except Exception:
             pass
+
+    def _seleccionar_cliente(self, item):
+        idx = self.lista_resultados.row(item)
+        if 0 <= idx < len(self._clientes_encontrados):
+            c = self._clientes_encontrados[idx]
+            nombre = c.get('nombre_completo') or c.get('nombre', '')
+            self.nombre_input.setText(nombre)
+            self.nif_input.setText(c.get('nif', '') or '')
+            self.direccion_input.setText(c.get('direccion', '') or '')
+            self.telefono_input.setText(c.get('telefono', '') or '')
+            self.buscar_input.clear()
+            self.lista_resultados.setVisible(False)
+            self._clientes_encontrados = []
+
 
     def aceptar(self):
         metodo_pago = self.metodo_pago_combo.currentText()
@@ -235,7 +293,22 @@ class TPVCobroDialog(QDialog):
             'cantidad_recibida': self.efectivo_recibido_input.value() if metodo_pago == tr("efectivo") else None,
             'cambio_devuelto': (self.efectivo_recibido_input.value() - self.total) if metodo_pago == tr("efectivo") else None
         }
-        self.accept()
+
+        if self._on_cobrar:
+            # Deshabilitar botón mientras procesa
+            btn = self.sender()
+            if btn:
+                btn.setEnabled(False)
+            try:
+                ok = self._on_cobrar(self.datos)
+            finally:
+                if btn:
+                    btn.setEnabled(True)
+            if ok:
+                self.accept()
+            # Si no ok, el diálogo permanece abierto
+        else:
+            self.accept()
 
     def get_datos(self):
         return self.datos

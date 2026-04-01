@@ -81,6 +81,11 @@ class ProductoDialogNuevo(QDialog):
         self.precio_input.setSuffix(" €")
         form_layout.addRow(tr("Precio Venta (PVP)") + " *:", self.precio_input)
 
+        # IVA del producto
+        self.iva_combo = QComboBox()
+        self._cargar_tipos_iva()
+        form_layout.addRow("IVA *:", self.iva_combo)
+
         # Stock
         self.stock_input = QSpinBox()
         self.stock_input.setMinimum(0)
@@ -113,6 +118,21 @@ class ProductoDialogNuevo(QDialog):
 
         layout.addLayout(btn_layout)
 
+    def _cargar_tipos_iva(self):
+        """Carga los tipos de IVA desde la BD"""
+        self.iva_combo.clear()
+        try:
+            tipos = self.db.fetch_all("SELECT * FROM tipos_iva WHERE activo=1 ORDER BY porcentaje")
+            defecto_idx = 0
+            for i, t in enumerate(tipos):
+                self.iva_combo.addItem(f"{t['nombre']} ({t['porcentaje']:.1f}%)", t['porcentaje'])
+                if t['es_defecto']:
+                    defecto_idx = i
+            self.iva_combo.setCurrentIndex(defecto_idx)
+        except Exception:
+            # Fallback si la tabla no existe aún
+            self.iva_combo.addItem("IVA General (21%)", 21.0)
+
     def cargar_categorias(self):
         """Carga las categorías en el combo"""
         self.categoria_combo.clear()
@@ -144,6 +164,17 @@ class ProductoDialogNuevo(QDialog):
             if index >= 0:
                 self.categoria_combo.setCurrentIndex(index)
 
+        # Seleccionar IVA
+        iva_actual = float(self.producto.get('iva_porcentaje') or 21.0)
+        best = 0
+        best_diff = 999
+        for i in range(self.iva_combo.count()):
+            diff = abs((self.iva_combo.itemData(i) or 0) - iva_actual)
+            if diff < best_diff:
+                best_diff = diff
+                best = i
+        self.iva_combo.setCurrentIndex(best)
+
     def guardar(self):
         """Guarda el producto"""
         descripcion = self.descripcion_input.text().strip()
@@ -167,6 +198,7 @@ class ProductoDialogNuevo(QDialog):
             'descripcion': descripcion,
             'precio': self.precio_input.value(),
             'precio_compra': self.precio_compra_input.value(),
+            'iva_porcentaje': self.iva_combo.currentData(),
             'categoria_id': self.categoria_combo.currentData(),
             'stock': self.stock_input.value()
         }

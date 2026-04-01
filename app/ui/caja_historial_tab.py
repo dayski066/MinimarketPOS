@@ -5,7 +5,8 @@ Muestra las ventas del día con sus totales
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
                              QPushButton, QTableWidget, QTableWidgetItem,
                              QFrame, QHeaderView, QDateEdit,
-                             QDialog, QGridLayout, QFileDialog, QInputDialog)
+                             QDialog, QGridLayout, QFileDialog, QInputDialog,
+                             QFormLayout, QLineEdit, QListWidget, QScrollArea)
 from PyQt5.QtCore import Qt, QDate, QTimer
 from PyQt5.QtGui import QFont, QColor
 from app.db.database import Database
@@ -471,10 +472,17 @@ class CajaHistorialTab(QWidget):
             h_layout.addWidget(btn_ver)
 
             btn_print = QPushButton()
-            btn_print.setToolTip(tr("Imprimir"))
+            btn_print.setToolTip(tr("Imprimir Ticket"))
             btn_print.clicked.connect(lambda checked, v=venta: self.imprimir_ticket(v))
             estilizar_btn_imprimir(btn_print)
             h_layout.addWidget(btn_print)
+
+            from app.ui.styles import estilizar_btn_factura
+            btn_factura = QPushButton()
+            btn_factura.setToolTip(tr("Generar Factura PDF"))
+            btn_factura.clicked.connect(lambda checked, v=venta: self.generar_factura(v))
+            estilizar_btn_factura(btn_factura)
+            h_layout.addWidget(btn_factura)
 
             btn_descargar = QPushButton()
             btn_descargar.setToolTip(tr("Descargar"))
@@ -588,6 +596,229 @@ class CajaHistorialTab(QWidget):
 
         except (OSError, ValueError, RuntimeError) as e:
             notify_error(self, tr("Error"), tr("Error al imprimir ticket") + f":\n{str(e)}")
+
+    def generar_factura(self, venta):
+        """Genera factura PDF para una venta del historial.
+        Si no tiene cliente, pide los datos antes de generar."""
+        try:
+            venta_id = venta['id']
+
+            # 1. Leer SIEMPRE fresco desde BD (direct query, sin caché)
+            fila = self.db.fetch_one(
+                "SELECT cliente_nombre, cliente_nif, cliente_direccion, cliente_telefono "
+                "FROM ventas_caja WHERE id=?", (venta_id,)
+            )
+            cliente_nombre_bd = (fila or {}).get('cliente_nombre') or ''
+
+            # 2. Si no hay cliente en BD, pedirlo y guardarlo AHORA
+            if not cliente_nombre_bd:
+                cliente_datos = self._pedir_datos_cliente()
+                if not cliente_datos:
+                    return  # cancelado
+
+                # Guardar directamente en la conexión y commit inmediato
+                cur = self.db.connection.cursor()
+                cur.execute(
+                    "UPDATE ventas_caja SET cliente_nombre=?, cliente_nif=?, "
+                    "cliente_direccion=?, cliente_telefono=? WHERE id=?",
+                    (cliente_datos['nombre'], cliente_datos.get('nif', ''),
+                     cliente_datos.get('direccion', ''), cliente_datos.get('telefono', ''),
+                     venta_id)
+                )
+                self.db.connection.commit()
+                self.db._in_transaction = False
+                self.db._transaction_depth = 0
+                cur.close()
+            else:
+                cliente_datos = {
+                    'nombre': cliente_nombre_bd,
+                    'nif': (fila or {}).get('cliente_nif', '') or '',
+                    'direccion': (fila or {}).get('cliente_direccion', '') or '',
+                    'telefono': (fila or {}).get('cliente_telefono', '') or '',
+                }
+
+            # 3. Cargar venta completa con items
+            venta_completa = self.caja_manager.obtener_venta(venta_id)
+            if not venta_completa:
+                notify_warning(self, tr("Error"), tr("No se pudo cargar la venta"))
+                return
+
+            # Generar PDF
+            from app.modules.pdf_generator import PDFGenerator
+            from datetime import datetime
+
+            items = venta_completa.get('items') or []
+            datos_pdf = {
+                'fecha': venta_completa.get('fecha', datetime.now()),
+                'numero': venta_completa.get('numero_ticket', ''),
+                'cliente': cliente_datos,
+                'items': [
+                    {
+                        'descripcion': item.get('nombre_producto', item.get('nombre', '')),
+                        'cantidad': item.get('cantidad', 1),
+                        'precio': item.get('precio_unitario', item.get('precio_unit', 0)),
+                        'iva': item.get('iva_item', 0),
+                        'iva_pct': round(item['iva_item'] / item['subtotal_item'] * 100) if item.get('subtotal_item') else 0,
+                        'total': item.get('total_item', 0),
+                    }
+                    for item in items
+                ],
+                'totales': {
+                    'subtotal': venta_completa.get('subtotal', 0),
+                    'iva': venta_completa.get('iva', 0),
+                    'total': venta_completa.get('total', 0),
+                }
+            }
+
+            pdf_gen = PDFGenerator(self.db)
+            pdf_path = pdf_gen.generar_factura(datos_pdf, venta_completa.get('id', 0))
+
+            if pdf_path:
+                from app.utils.printer import imprimir_factura
+                imprimir_factura(pdf_path, self.db, parent_widget=self)
+            else:
+                notify_warning(self, tr("Error"), tr("No se pudo generar la factura PDF"))
+
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            notify_error(self, tr("Error"), tr("Error al generar factura") + f":\n{str(e)}")
+
+    def _pedir_datos_cliente(self):
+        """Diálogo para introducir/buscar datos del cliente para la factura."""
+        from app.ui.transparent_buttons import apply_btn_success, apply_btn_cancel
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(tr("Datos del Cliente para Factura"))
+        dlg.setModal(True)
+        dlg.setMinimumWidth(420)
+        dlg.setFixedHeight(480)
+
+        main_layout = QVBoxLayout(dlg)
+        main_layout.setContentsMargins(20, 20, 20, 15)
+        main_layout.setSpacing(10)
+
+        # Búsqueda en tiempo real
+        lbl_buscar = QLabel(tr("Buscar cliente existente:"))
+        lbl_buscar.setStyleSheet("font-weight: bold;")
+        main_layout.addWidget(lbl_buscar)
+
+        buscar_input = QLineEdit()
+        buscar_input.setPlaceholderText("Nombre, NIF o teléfono...")
+        buscar_input.setMinimumHeight(34)
+        main_layout.addWidget(buscar_input)
+
+        lista = QListWidget()
+        lista.setMaximumHeight(110)
+        lista.setVisible(False)
+        lista.setStyleSheet("""
+            QListWidget { background-color: #3B4252; color: #ECEFF4;
+                border: 1px solid #5E81AC; border-radius: 4px; font-size: 12px; }
+            QListWidget::item { padding: 5px 10px; }
+            QListWidget::item:hover { background-color: #4C566A; }
+            QListWidget::item:selected { background-color: #5E81AC; }
+        """)
+        main_layout.addWidget(lista)
+
+        sep = QLabel("— o introducir datos manualmente —")
+        sep.setAlignment(Qt.AlignCenter)
+        sep.setStyleSheet("color: #7B88A0; font-size: 11px;")
+        main_layout.addWidget(sep)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        nombre_input = QLineEdit()
+        nombre_input.setPlaceholderText("Nombre / Razón social *")
+        nombre_input.setMinimumHeight(34)
+        nif_input = QLineEdit()
+        nif_input.setPlaceholderText("NIF / CIF")
+        nif_input.setMinimumHeight(34)
+        dir_input = QLineEdit()
+        dir_input.setPlaceholderText("Dirección (opcional)")
+        dir_input.setMinimumHeight(34)
+        tel_input = QLineEdit()
+        tel_input.setPlaceholderText("Teléfono (opcional)")
+        tel_input.setMinimumHeight(34)
+        form.addRow("Nombre *:", nombre_input)
+        form.addRow("NIF/CIF:", nif_input)
+        form.addRow("Dirección:", dir_input)
+        form.addRow("Teléfono:", tel_input)
+        main_layout.addLayout(form)
+        main_layout.addStretch()
+
+        # Botones
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        btn_cancel = QPushButton(tr("Cancelar"))
+        apply_btn_cancel(btn_cancel)
+        btn_cancel.clicked.connect(dlg.reject)
+        btn_ok = QPushButton(tr("Generar Factura"))
+        apply_btn_success(btn_ok)
+        btn_ok.clicked.connect(dlg.accept)
+        btn_row.addWidget(btn_cancel)
+        btn_row.addWidget(btn_ok)
+        main_layout.addLayout(btn_row)
+
+        # Búsqueda en tiempo real
+        _clientes = []
+        _timer = QTimer(dlg)
+        _timer.setSingleShot(True)
+
+        def _buscar():
+            texto = buscar_input.text().strip()
+            if not texto:
+                lista.setVisible(False)
+                return
+            try:
+                clientes = self.db.fetch_all(
+                    """SELECT * FROM clientes WHERE (activo=1 OR activo IS NULL) AND (
+                        nif LIKE ? OR telefono LIKE ? OR nombre_completo LIKE ? OR nombre LIKE ?
+                    ) LIMIT 8""",
+                    (f"%{texto}%",) * 4
+                )
+                _clientes.clear()
+                _clientes.extend(clientes)
+                lista.clear()
+                if clientes:
+                    for c in clientes:
+                        n = c.get('nombre_completo') or c.get('nombre', '')
+                        nif = c.get('nif', '') or ''
+                        lista.addItem(f"{n}  |  {nif}" if nif else n)
+                    lista.setVisible(True)
+                else:
+                    lista.setVisible(False)
+            except Exception:
+                pass
+
+        def _seleccionar(item):
+            idx = lista.row(item)
+            if 0 <= idx < len(_clientes):
+                c = _clientes[idx]
+                nombre_input.setText(c.get('nombre_completo') or c.get('nombre', ''))
+                nif_input.setText(c.get('nif', '') or '')
+                dir_input.setText(c.get('direccion', '') or '')
+                tel_input.setText(c.get('telefono', '') or '')
+                buscar_input.clear()
+                lista.setVisible(False)
+
+        buscar_input.textChanged.connect(lambda t: _timer.start(250) if t.strip() else lista.setVisible(False))
+        _timer.timeout.connect(_buscar)
+        lista.itemClicked.connect(_seleccionar)
+
+        if not dlg.exec_():
+            return None
+
+        nombre = nombre_input.text().strip()
+        if not nombre:
+            notify_warning(self, "Requerido", "El nombre del cliente es obligatorio para la factura.")
+            return None
+
+        return {
+            'nombre': nombre,
+            'nif': nif_input.text().strip(),
+            'direccion': dir_input.text().strip(),
+            'telefono': tel_input.text().strip(),
+        }
 
     def descargar_ticket(self, venta):
         """Descarga una copia del ticket como archivo TXT"""

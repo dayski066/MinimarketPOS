@@ -2,7 +2,8 @@
 Pestaña para gestión de categorías
 """
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QTableWidget,
-                             QTableWidgetItem, QPushButton, QLabel, QHeaderView, QInputDialog)
+                             QTableWidgetItem, QPushButton, QLabel, QHeaderView, QInputDialog,
+                             QDialog, QFormLayout, QLineEdit)
 from PyQt5.QtCore import Qt
 from app.utils.notify import notify_success, notify_error, notify_warning, ask_confirm
 from app.i18n import tr
@@ -121,19 +122,47 @@ class CategoriasTab(QWidget):
             v_layout.addLayout(h_layout)
             self.tabla.setCellWidget(row, 3, container)
 
+    def _dialog_categoria(self, titulo, nombre_ini='', desc_ini=''):
+        """Diálogo único con nombre y descripción"""
+        from app.ui.transparent_buttons import apply_btn_success, apply_btn_cancel
+        dlg = QDialog(self)
+        dlg.setWindowTitle(titulo)
+        dlg.setModal(True)
+        dlg.setMinimumWidth(360)
+        layout = QVBoxLayout(dlg)
+        layout.setSpacing(12)
+        layout.setContentsMargins(20, 20, 20, 20)
+        form = QFormLayout()
+        nombre_input = QLineEdit(nombre_ini)
+        nombre_input.setPlaceholderText(tr("Nombre de la categoría"))
+        nombre_input.setMinimumHeight(34)
+        desc_input = QLineEdit(desc_ini)
+        desc_input.setPlaceholderText(tr("Descripción (opcional)"))
+        desc_input.setMinimumHeight(34)
+        form.addRow(tr("Nombre") + " *:", nombre_input)
+        form.addRow(tr("Descripción") + ":", desc_input)
+        layout.addLayout(form)
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        btn_cancel = QPushButton(tr("Cancelar"))
+        apply_btn_cancel(btn_cancel)
+        btn_cancel.clicked.connect(dlg.reject)
+        btn_ok = QPushButton(tr("Guardar"))
+        apply_btn_success(btn_ok)
+        btn_ok.clicked.connect(dlg.accept)
+        btn_row.addWidget(btn_cancel)
+        btn_row.addWidget(btn_ok)
+        layout.addLayout(btn_row)
+        nombre_input.setFocus()
+        if dlg.exec_():
+            return nombre_input.text().strip(), desc_input.text().strip()
+        return None, None
+
     def nueva_categoria(self):
         """Crea una nueva categoría"""
-        nombre, ok = QInputDialog.getText(
-            self, tr("Nueva Categoría"), tr("Nombre de la categoría") + ":"
-        )
-
-        if ok and nombre.strip():
-            descripcion, ok2 = QInputDialog.getText(
-                self, tr("Nueva Categoría"), tr("Descripción (opcional)") + ":"
-            )
-
-            categoria_id = self.categoria_manager.crear(nombre.strip(), descripcion.strip() if ok2 else None)
-
+        nombre, descripcion = self._dialog_categoria(tr("Nueva Categoría"))
+        if nombre:
+            categoria_id = self.categoria_manager.crear(nombre, descripcion or None)
             if categoria_id:
                 notify_success(self, tr("Éxito"), tr("Categoría creada correctamente"))
                 self.cargar_categorias()
@@ -142,23 +171,11 @@ class CategoriasTab(QWidget):
 
     def editar_categoria(self, categoria):
         """Edita una categoría existente"""
-        nombre, ok = QInputDialog.getText(
-            self, tr("Editar Categoría"), tr("Nombre de la categoría") + ":",
-            text=categoria['nombre']
+        nombre, descripcion = self._dialog_categoria(
+            tr("Editar Categoría"), categoria['nombre'], categoria.get('descripcion') or ''
         )
-
-        if ok and nombre.strip():
-            descripcion, ok2 = QInputDialog.getText(
-                self, tr("Editar Categoría"), tr("Descripción (opcional)") + ":",
-                text=categoria['descripcion'] or ''
-            )
-
-            result = self.categoria_manager.actualizar(
-                categoria['id'],
-                nombre.strip(),
-                descripcion.strip() if ok2 else None
-            )
-
+        if nombre:
+            result = self.categoria_manager.actualizar(categoria['id'], nombre, descripcion or None)
             if result is not None:
                 notify_success(self, tr("Éxito"), tr("Categoría actualizada correctamente"))
                 self.cargar_categorias()

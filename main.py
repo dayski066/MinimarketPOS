@@ -13,9 +13,12 @@ SUBPROCESS_FLAGS = subprocess.CREATE_NO_WINDOW if platform.system() == 'Windows'
 
 # IMPORTANTE: Configurar atributos Qt ANTES de crear QApplication
 # Esto soluciona problemas de renderizado en Windows
-from PyQt5.QtCore import Qt, QTimer, QEventLoop
+from PyQt5.QtCore import Qt, QTimer, QEventLoop, QLocale
 from PyQt5.QtWidgets import QApplication, QMessageBox, QSplashScreen, QLabel, QVBoxLayout, QWidget
 from PyQt5.QtGui import QPixmap, QFont, QColor, QPainter
+
+# Usar punto como separador decimal en todos los QDoubleSpinBox
+QLocale.setDefault(QLocale(QLocale.English, QLocale.UnitedStates))
 
 # Forzar renderizado por software para evitar glitches de GPU
 QApplication.setAttribute(Qt.AA_UseSoftwareOpenGL, True)

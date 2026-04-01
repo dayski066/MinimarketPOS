@@ -297,9 +297,16 @@ class PDFGenerator:
     # ==================== FACTURA ====================
     def generar_factura(self, datos, factura_id):
         """Genera un PDF de factura profesional"""
-        fecha_str = datos['fecha'].strftime('%Y-%m-%d') if hasattr(datos['fecha'], 'strftime') else str(datos['fecha'])
-        cliente_str = datos['cliente']['nombre'].replace(' ', '_')[:20]
-        filename = f"Factura_{datos['numero']}_{cliente_str}_{fecha_str}.pdf"
+        import re
+        _safe = lambda s: re.sub(r'[\\/:*?"<>|\s]', '-', str(s))
+        fecha = datos['fecha']
+        if hasattr(fecha, 'strftime'):
+            fecha_str = fecha.strftime('%Y-%m-%d')
+        else:
+            fecha_str = _safe(str(fecha))[:10]
+        cliente_str = _safe(datos['cliente']['nombre'])[:20]
+        numero_str = _safe(datos['numero'])
+        filename = f"Factura_{numero_str}_{cliente_str}_{fecha_str}.pdf"
         base_filepath = os.path.join(PDF_DIR, filename)
         filepath = self._get_unique_filename(base_filepath)
 
@@ -407,70 +414,78 @@ class PDFGenerator:
         c.setFillColor(colors.HexColor('#2E3440'))
         c.setFont("Helvetica-Bold", 10)
         c.drawString(self.margin, y, tr("DETALLE DE ARTÍCULOS"))
-        
+
         c.setStrokeColor(colors.HexColor('#5E81AC'))
         c.setLineWidth(2)
         c.line(self.margin, y - 0.2*cm, self.margin + 4.5*cm, y - 0.2*cm)
-        
+
         y -= 0.8*cm
-        
-        # Cabecera de tabla
-        col_widths = [8*cm, 3*cm, 1.5*cm, 2.5*cm, 2.5*cm]
-        headers = [tr('Descripción'), 'IMEI/SN', tr('Cant.'), tr('P.Unit.'), tr('Total')]
-        
+
+        # Cabecera: Descripción | Cant. | P.Unit. | IVA% | IVA | Total
+        col_widths = [7.5*cm, 1.6*cm, 2.5*cm, 1.6*cm, 2.3*cm, 2.5*cm]
+        headers = [tr('Descripción'), tr('Cant.'), tr('P.Unit.'), 'IVA%', tr('IVA'), tr('Total')]
+
         c.setFillColor(colors.HexColor('#434C5E'))
         c.rect(self.margin, y - 0.6*cm, self.usable_width, 0.7*cm, fill=True, stroke=False)
-        
+
         c.setFillColor(colors.white)
         c.setFont("Helvetica-Bold", 9)
         x = self.margin + 0.2*cm
+        right_cols = {1, 2, 3, 4, 5}
         for i, header in enumerate(headers):
-            c.drawString(x, y - 0.4*cm, header)
+            if i in right_cols:
+                c.drawRightString(x + col_widths[i] - 0.3*cm, y - 0.4*cm, header)
+            else:
+                c.drawString(x, y - 0.4*cm, header)
             x += col_widths[i]
-        
+
         y -= 0.8*cm
-        
-        # Filas de datos
+
         c.setFillColor(colors.black)
         c.setFont("Helvetica", 9)
-        
+
         for item in items:
-            if y < 4*cm:  # Salto de página si es necesario
+            if y < 4*cm:
                 c.showPage()
                 y = self.page_height - 2*cm
-            
-            total_item = item['cantidad'] * item['precio']
-            
-            # Fondo alternado
+
+            precio = float(item.get('precio', 0) or 0)
+            cantidad = float(item.get('cantidad', 1) or 1)
+            iva = float(item.get('iva', 0) or 0)
+            iva_pct = int(item.get('iva_pct', 0) or 0)
+            total_item = float(item.get('total', precio * cantidad) or precio * cantidad)
+
             c.setFillColor(colors.HexColor('#ECEFF4'))
             c.rect(self.margin, y - 0.5*cm, self.usable_width, 0.7*cm, fill=True, stroke=False)
-            
+
             c.setFillColor(colors.black)
             x = self.margin + 0.2*cm
-            
-            # Descripción (truncar si es muy larga)
-            desc = item['descripcion'][:45] + '...' if len(item['descripcion']) > 45 else item['descripcion']
+
+            desc = str(item.get('descripcion', ''))
+            desc = desc[:46] + '...' if len(desc) > 46 else desc
             c.drawString(x, y - 0.3*cm, desc)
             x += col_widths[0]
-            
-            c.drawString(x, y - 0.3*cm, item.get('imei', '-') or '-')
+
+            c.drawRightString(x + col_widths[1] - 0.3*cm, y - 0.3*cm, f"{cantidad:g}")
             x += col_widths[1]
-            
-            c.drawRightString(x + col_widths[2] - 0.3*cm, y - 0.3*cm, str(item['cantidad']))
+
+            c.drawRightString(x + col_widths[2] - 0.3*cm, y - 0.3*cm, f"{precio:.2f} €")
             x += col_widths[2]
-            
-            c.drawRightString(x + col_widths[3] - 0.3*cm, y - 0.3*cm, f"{item['precio']:.2f} €")
+
+            c.drawRightString(x + col_widths[3] - 0.3*cm, y - 0.3*cm, f"{iva_pct}%")
             x += col_widths[3]
-            
-            c.drawRightString(x + col_widths[4] - 0.3*cm, y - 0.3*cm, f"{total_item:.2f} €")
-            
+
+            c.drawRightString(x + col_widths[4] - 0.3*cm, y - 0.3*cm, f"{iva:.2f} €")
+            x += col_widths[4]
+
+            c.drawRightString(x + col_widths[5] - 0.3*cm, y - 0.3*cm, f"{total_item:.2f} €")
+
             y -= 0.7*cm
-        
-        # Línea final
+
         c.setStrokeColor(colors.HexColor('#4C566A'))
         c.setLineWidth(1)
         c.line(self.margin, y, self.page_width - self.margin, y)
-        
+
         return y - 0.5*cm
 
     def _dibujar_totales(self, c, totales, y):

@@ -22,6 +22,7 @@ from app.ui.caja_tpv_tab import CajaTPVTab
 from app.ui.caja_devoluciones_tab import CajaDevolucionesTab
 from app.ui.roles_tab import RolesTab
 from app.ui.establecimientos_tab import EstablecimientosTab
+from app.ui.tipos_iva_tab import TiposIVATab
 from app.ui.operaciones_tab import OperacionesTab
 from app.ui.styles import app_icon, apply_theme
 from app.db.database import Database
@@ -427,22 +428,15 @@ class MainWindow(QMainWindow):
                 btn.setIcon(fluent_icon.icon(color=color))
 
     def resizeEvent(self, event):
-        """Auto-colapsa el sidebar en ventanas estrechas"""
         super().resizeEvent(event)
-        if not hasattr(self, '_sidebar_expanded') or not hasattr(self, '_user_toggled_sidebar'):
-            return
-        width = event.size().width()
-        if width < 1100 and self._sidebar_expanded and not self._user_toggled_sidebar:
-            self._toggle_sidebar(force_collapsed=True)
-        elif width >= 1200 and not self._sidebar_expanded and not self._user_toggled_sidebar:
-            self._toggle_sidebar(force_collapsed=False)
 
     def _add_page(self, widget):
         """Envuelve un widget en QScrollArea y lo añade al stacked_widget."""
+        widget.setMinimumWidth(900)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         scroll.setWidget(widget)
         self.stacked_widget.addWidget(scroll)
@@ -499,11 +493,13 @@ class MainWindow(QMainWindow):
             self.usuarios_tab = UsuariosTab(self.auth_manager)
             self.roles_tab = RolesTab(_db, self.auth_manager)
             self.establecimientos_tab = EstablecimientosTab(self.auth_manager)
+            self.tipos_iva_tab = TiposIVATab(self.auth_manager)
             self.operaciones_tab = OperacionesTab(self.auth_manager)
             ajustes_tabs.addTab(self.configuracion_tab, tr("Configuración"))
             ajustes_tabs.addTab(self.usuarios_tab, tr("Usuarios"))
             ajustes_tabs.addTab(self.roles_tab, tr("Roles"))
             ajustes_tabs.addTab(self.establecimientos_tab, tr("Establecimientos"))
+            ajustes_tabs.addTab(self.tipos_iva_tab, "Tipos IVA")
             ajustes_tabs.addTab(self.operaciones_tab, tr("Operaciones"))
             ajustes_layout.addWidget(ajustes_tabs)
             self._add_page(ajustes_widget)
@@ -801,6 +797,16 @@ class MainWindow(QMainWindow):
             self._cerrando_sesion = True
             self.auth_manager.logout()
             self.close()
+
+    def closeEvent(self, event):
+        """Confirmación antes de cerrar el programa"""
+        if getattr(self, '_cerrando_sesion', False):
+            event.accept()
+            return
+        if ask_confirm(self, tr("Cerrar programa"), tr("¿Deseas cerrar MinimarketPOS?")):
+            event.accept()
+        else:
+            event.ignore()
 
     def cargar_logo_sidebar(self):
         """Carga el logo del establecimiento en el sidebar"""

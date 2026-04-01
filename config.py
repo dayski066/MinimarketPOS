@@ -3,7 +3,7 @@ import os
 from app_paths import DB_PATH, PDF_DIR, LOGOS_DIR, APP_DATA_DIR
 
 # Versión de la aplicación
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_NAME = "MinimarketPOS"
 
 # Configuración de la base de datos SQLite

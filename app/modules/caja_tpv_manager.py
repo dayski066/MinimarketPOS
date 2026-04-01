@@ -116,7 +116,7 @@ class CajaTpvManager:
         return True, None
 
     def guardar_venta(self, items, metodo_pago='efectivo', usuario_id=None, notas='',
-                     cantidad_recibida=None, cambio_devuelto=None):
+                     cantidad_recibida=None, cambio_devuelto=None, cliente=None):
         """
         Guarda una venta de caja con sus items.
         Items: lista de diccionarios con {nombre, precio, cantidad, producto_id (opcional), origen}
@@ -196,13 +196,19 @@ class CajaTpvManager:
                 return None, f"Stock insuficiente (verificación atómica): {error_stock_atomic}"
 
             # Insertar venta
+            cliente_nombre = (cliente or {}).get('nombre') or None
+            cliente_nif = (cliente or {}).get('nif') or None
+            cliente_direccion = (cliente or {}).get('direccion') or None
+            cliente_telefono = (cliente or {}).get('telefono') or None
             venta_id = self.db.execute_query("""
                 INSERT INTO ventas_caja
                 (numero_ticket, subtotal, iva, total, metodo_pago, usuario_id, notas,
-                 cantidad_recibida, cambio_devuelto)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 cantidad_recibida, cambio_devuelto,
+                 cliente_nombre, cliente_nif, cliente_direccion, cliente_telefono)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (numero_ticket, subtotal_general, iva_general, total_general,
-                  metodo_pago, usuario_id, notas, cantidad_recibida, cambio_devuelto))
+                  metodo_pago, usuario_id, notas, cantidad_recibida, cambio_devuelto,
+                  cliente_nombre, cliente_nif, cliente_direccion, cliente_telefono))
 
             if not venta_id:
                 self.db.rollback()
