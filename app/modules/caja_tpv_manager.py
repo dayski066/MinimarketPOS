@@ -165,9 +165,11 @@ class CajaTpvManager:
             except (ValueError, TypeError):
                 cantidad = 1
 
-            # Calcular desglose IVA (precio incluye IVA)
-            subtotal_item, iva_item, _ = calcular_desglose_iva(precio_con_iva * cantidad)
-            total_item = precio_con_iva * cantidad
+            # Usar IVA específico del producto (4%, 10%, 21%...) o el global por defecto
+            iva_pct = float(item.get('iva_pct') or item.get('iva_porcentaje') or 21.0)
+            iva_rate = iva_pct / 100.0
+            total_item = round(precio_con_iva * cantidad, 2)
+            subtotal_item, iva_item, _ = calcular_desglose_iva(total_item, iva_rate=iva_rate)
 
             items_procesados.append({
                 'producto_id': item.get('producto_id'),
@@ -177,7 +179,8 @@ class CajaTpvManager:
                 'cantidad': cantidad,
                 'subtotal_item': subtotal_item,
                 'iva_item': iva_item,
-                'total_item': total_item
+                'total_item': total_item,
+                'iva_porcentaje': iva_pct,
             })
 
             subtotal_general += subtotal_item
@@ -219,12 +222,12 @@ class CajaTpvManager:
                 self.db.execute_query("""
                     INSERT INTO ventas_caja_items
                     (venta_caja_id, producto_id, nombre_producto, precio_unitario,
-                     cantidad, subtotal_item, iva_item, total_item, origen)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     cantidad, subtotal_item, iva_item, total_item, origen, iva_porcentaje)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (venta_id, item['producto_id'], item['nombre'],
                       item['precio_unitario'], item['cantidad'],
                       item['subtotal_item'], item['iva_item'], item['total_item'],
-                      item['origen']))
+                      item['origen'], item['iva_porcentaje']))
 
                 # Actualizar stock en inventario
                 if item['origen'] == 'productos' and item['producto_id']:
@@ -251,8 +254,9 @@ class CajaTpvManager:
                 'items': items_procesados
             }, None
 
-        except sqlite3.Error as e:
+        except Exception as e:
             self.db.rollback()
+            logger.error(f"Error guardando venta: {e}", exc_info=True)
             return None, f"Error guardando venta: {str(e)}"
 
     def _registrar_movimiento_caja(self, venta_id, numero_ticket, total, metodo_pago):

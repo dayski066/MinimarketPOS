@@ -23,13 +23,15 @@ COMPANY_INFO = {
 # Configuración de IVA
 IVA_RATE = 0.21  # 21%
 
-def calcular_desglose_iva(precio_con_iva):
+def calcular_desglose_iva(precio_con_iva, iva_rate=None):
     """
     Extrae el IVA de un precio que YA incluye IVA.
     El usuario introduce precios finales (con IVA incluido).
 
     Args:
         precio_con_iva: Precio final introducido por el usuario
+        iva_rate: Tasa de IVA como decimal (0.21, 0.10, 0.04).
+                  Si es None usa IVA_RATE global (21%).
 
     Returns:
         tuple: (subtotal, iva, total)
@@ -40,8 +42,10 @@ def calcular_desglose_iva(precio_con_iva):
         iva = 21€
         total = 121€
     """
+    if iva_rate is None:
+        iva_rate = IVA_RATE
     total = precio_con_iva
-    subtotal = total / (1 + IVA_RATE)
+    subtotal = total / (1 + iva_rate)
     iva = total - subtotal
     return round(subtotal, 2), round(iva, 2), round(total, 2)
 

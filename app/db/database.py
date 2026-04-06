@@ -625,11 +625,14 @@ class Database:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_devoluciones_items_devolucion ON devoluciones_items(devolucion_id)")
             logger.info("Tabla devoluciones_items creada")
 
-        # Añadir columna cantidad_devuelta a ventas_caja_items si no existe
+        # Añadir columna cantidad_devuelta y iva_porcentaje a ventas_caja_items si no existen
         cursor.execute("PRAGMA table_info(ventas_caja_items)")
         columnas_vci = [col[1] for col in cursor.fetchall()]
         if 'cantidad_devuelta' not in columnas_vci:
             cursor.execute("ALTER TABLE ventas_caja_items ADD COLUMN cantidad_devuelta INTEGER DEFAULT 0")
+        if 'iva_porcentaje' not in columnas_vci:
+            cursor.execute("ALTER TABLE ventas_caja_items ADD COLUMN iva_porcentaje REAL DEFAULT 21.0")
+            logger.info("Columna iva_porcentaje añadida a ventas_caja_items")
 
         # Añadir columnas de cliente a ventas_caja si no existen
         cursor.execute("PRAGMA table_info(ventas_caja)")
@@ -716,10 +719,13 @@ class Database:
         """
         Ejecuta una consulta SQL.
 
-        IMPORTANTE: Solo hace commit automático si NO estamos en una transacción explícita.
+        - Sin transacción activa: commit automático tras cada operación.
+        - Con transacción activa: NO hace commit (lo gestiona begin/commit/rollback).
+          Si ocurre un error dentro de una transacción, lanza la excepción para que
+          el bloque exterior pueda hacer rollback correctamente.
         """
+        cursor = self.connection.cursor()
         try:
-            cursor = self.connection.cursor()
             if params:
                 cursor.execute(query, params)
             else:
@@ -731,10 +737,12 @@ class Database:
             return cursor.lastrowid
         except sqlite3.Error as e:
             logger.error(f"Error ejecutando query: {e}")
-            logger.debug(f"Query: {query}")
+            logger.debug(f"Query: {query[:200]}")
             logger.debug(f"Params: {params}")
-            if not self._in_transaction:
-                self.connection.rollback()
+            if self._in_transaction:
+                # Dentro de transacción: propagar para que el caller haga rollback
+                raise
+            self.connection.rollback()
             return None
         finally:
             cursor.close()
@@ -780,13 +788,20 @@ class Database:
             return None
 
     def begin_transaction(self):
-        """Inicia una transacción explícita con soporte de anidamiento."""
+        """Inicia una transacción explícita con soporte de anidamiento real via SAVEPOINT.
+
+        - Primer nivel: BEGIN → transacción real en SQLite
+        - Niveles anidados: SAVEPOINT sp_N → punto de guardado real, reversible
+          individualmente sin afectar la transacción exterior.
+        """
         try:
             if self._in_transaction:
+                sp_name = f"sp_{self._transaction_depth}"
+                self.connection.execute(f"SAVEPOINT {sp_name}")
                 self._transaction_depth += 1
                 return True
 
-            self.connection.execute("BEGIN TRANSACTION")
+            self.connection.execute("BEGIN")
             self._in_transaction = True
             self._transaction_depth = 1
             return True
@@ -801,9 +816,11 @@ class Database:
             return False
 
     def commit(self):
-        """Confirma la transacción actual."""
+        """Confirma la transacción actual o libera el SAVEPOINT del nivel actual."""
         try:
             if self._transaction_depth > 1:
+                sp_name = f"sp_{self._transaction_depth - 1}"
+                self.connection.execute(f"RELEASE SAVEPOINT {sp_name}")
                 self._transaction_depth -= 1
                 return True
             self.connection.commit()
@@ -815,8 +832,14 @@ class Database:
             return False
 
     def rollback(self):
-        """Revierte la transacción actual."""
+        """Revierte la transacción actual o deshace hasta el SAVEPOINT del nivel actual."""
         try:
+            if self._transaction_depth > 1:
+                sp_name = f"sp_{self._transaction_depth - 1}"
+                self.connection.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                self.connection.execute(f"RELEASE SAVEPOINT {sp_name}")
+                self._transaction_depth -= 1
+                return True
             self.connection.rollback()
             self._in_transaction = False
             self._transaction_depth = 0

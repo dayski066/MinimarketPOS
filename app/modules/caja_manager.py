@@ -148,7 +148,7 @@ class CajaManager:
                 self.db.rollback()
                 return None
 
-        except sqlite3.Error as e:
+        except Exception as e:
             self.db.rollback()
             logger.error(f"Error registrando movimiento de caja: {e}", exc_info=True)
             return None
@@ -237,7 +237,7 @@ class CajaManager:
                 self.db.rollback()
                 return None
 
-        except sqlite3.Error as e:
+        except Exception as e:
             self.db.rollback()
             logger.error(f"Error registrando movimiento automático: {e}", exc_info=True)
             return None
@@ -269,9 +269,9 @@ class CajaManager:
 
         query += " ORDER BY fecha DESC, id DESC"
 
-        # Limitar a los últimos 100 movimientos si no hay filtros de fecha
-        if not filtros or (not filtros.get('fecha_desde') and not filtros.get('fecha_hasta')):
-            query += " LIMIT 100"
+        # Siempre limitar resultados para evitar cargar toda la BD en memoria
+        limit = filtros.get('limit', 500) if filtros else 100
+        query += f" LIMIT {int(limit)}"
 
         return self.db.fetch_all(query, params if params else None)
 
@@ -468,7 +468,7 @@ class CajaManager:
             self.db.commit()
             return cierre_id
 
-        except sqlite3.Error as e:
+        except Exception as e:
             self.db.rollback()
             logger.error(f"Error realizando cierre de caja: {e}", exc_info=True)
             return None
@@ -559,7 +559,7 @@ class CajaManager:
                 self.db.rollback()
                 return None
 
-        except sqlite3.Error as e:
+        except Exception as e:
             self.db.rollback()
             logger.error(f"Error registrando apertura: {e}", exc_info=True)
             return None
@@ -625,7 +625,7 @@ class CajaManager:
             self.db.commit()
             return True, "Cierre eliminado correctamente"
 
-        except sqlite3.Error as e:
+        except Exception as e:
             self.db.rollback()
             logger.error(f"Error eliminando cierre: {e}", exc_info=True)
             return False, f"Error eliminando cierre: {str(e)}"
